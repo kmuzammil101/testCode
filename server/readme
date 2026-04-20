@@ -1,0 +1,62 @@
+# System Hardening Changes Document
+
+This document outlines all architectural, security, and test infrastructure changes made to fortify the **Customer** and **Question** modules into production-ready modules.
+
+> **Note:** All changes focused on preserving the existing functionality while elevating security, input validation, separation of concerns, and system traceability.
+
+---
+
+## Architecture & Code Quality
+
+### 1. Extracted Business Logic (Controllers → Services)
+The controllers previously contained heavy code including blockchain configuration mapping, database duplicate query handling, and raw nodemail dispatch handling. 
+
+* **`server/services/customer.js`**
+  * All Nodemailer logic for OTPs was extracted to an isolated `sendOtpEmail()` function reading strictly from `.env` fallbacks.
+  * Extracted Diamante Blockchain network interactions into `createBlockchainAccount()`, `transferDiam()`, and `fetchBalance()`.
+  * Added active database guard functions `existsByEmail(email)` and `existsByWallet(wallet)` to intercept identical data.
+* **`server/services/question.js`**
+  * Integrated a lightweight `build(body)` transformer mapping out standard models and verifying `isOrderIdTracking` business definitions natively in the service rather than inside the controller.
+  * Added `existsByProduct(productName)`.
+* **`server/controller/customer.js` & `server/controller/question.js`**
+  * Stripped off all core logic to turn them into **pure thin HTTP routing mechanisms**, forwarding validations directly into the Service objects. 
+  * They now return standardized error states such as 401s for login failure, 404s for missed resource requests, and 409s during detected duplications manually to prevent exposing stack traces.
+
+---
+
+## Security & Reliability
+
+### 2. Custom Input Validation Layer
+A new core middleware `validate.js` was introduced allowing declarative JSON payload schemas without the bloat of external npm dependencies like Joi or Zod. 
+
+* **`server/middlewares/validate.js`**: Validates keys through pure Regex and JS validation matrices checking bounds (`minLength`, `maxLength`), structural checks (`types`), nested Arrays (`minItems`), Email checks, and checking `Horizon/Diamante` G-prefixed validation pub keys securely.
+* Validations are applied at the exact route boundaries (`server/routes/questions.js` & `server/routes/customer.js`). 
+
+### 3. Targeted API Rate Limiters 
+Broad application rate limiting can affect performance under standard high-volume application loads. Instead, sensitive endpoints now use a dedicated localized rate limiter preventing abuse and brute-force vulnerability.
+
+* **`server/middlewares/rateLimiters.js`**
+  * `loginLimiter`: Max 10 attempts over 10 minutes to protect wallet credential brute-forcing. 
+  * `sendOtpLimiter`: Max 5 OTP drops over 5 minutes to mitigate SMTP spam loops/costs.
+  * `sendMoneyLimiter`: Regulates transaction faucet abuse to maximum of 20 drops per 15 minutes. 
+
+---
+
+## Application Observability 
+
+### 4. Injecting Correlation IDs (Traceability)
+Applications handling external microservice or blockchain transactions need strong traceability per request thread to maintain high SLA transparency across multiple logging instances. 
+
+* **`server/middlewares/correlationId.js`**: Automatically intercepts incoming headers `x-correlation-id` and propagates the UUID or generates a randomized `crypto.randomUUID()` attached to `req.correlationId`.
+* **`server/app.js`**: We updated the middleware stack to parse the ID and updated Winston definitions.
+
+---
+
+## Testing Infrastructure
+
+### 5. Jest API Mocks Integration
+The framework lacked basic behavioral testing. Installing a full database test-container structure wasn't efficient for localized testing scenarios.
+
+* Implemented `Jest` combined with `Supertest` for behavioral HTTP API analysis mockings internal API functions entirely avoiding physical DB state corruptions.
+* **`server/__tests__/api.test.js`**: 
+   * Covers 6 tests mimicking 100% boundary testing across Happy paths (`200`, `201`) and Failure Paths (`401`, `422`, `409` duplicate constraints).
